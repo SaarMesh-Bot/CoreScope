@@ -375,11 +375,9 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			// Mid-path hop↔hop links, kept apart from the edges
 			// (path_links.go).
 			if len(path) >= 2 {
-				origin := ""
-				if hasFullOriginator {
-					origin = fromLower
-				}
-				g.recordPathLinks(path, origin, observerPK, parseTimestamp(obs.Timestamp), pm, geo, opts.PathTrust, &linkTx)
+				// fromLower is set only for ADVERT/ANON_REQ, the packets
+				// that carry a full originator key (#1777).
+				g.recordPathLinks(path, fromLower, observerPK, parseTimestamp(obs.Timestamp), pm, geo, trust, &linkTx)
 			}
 
 			// Edge 2: observer ↔ path[last] — ALL packet types

@@ -37,6 +37,7 @@
   let pathLinksRenderTimer = null; // debounce for the min-count slider
   let pathLinksData = null; // cached /analytics/path-links response
   let pathLinksColorCache = ''; // cached --link-medium, invalidated on theme-refresh
+  let pathLinksGen = 0; // bumped on every load, toggle-off and teardown; stale responses are dropped
   let userHasMoved = false;
   let controlsCollapsed = false;
 
@@ -917,7 +918,6 @@
         // ~every 80ms so a large top-N doesn't lag the map.
         if (cb.checked) {
           clearTimeout(topRoutesRenderTimer);
-    clearTimeout(pathLinksRenderTimer);
           topRoutesRenderTimer = setTimeout(renderTopRoutes, 80);
         }
       });
@@ -937,14 +937,14 @@
       if (savedBytes && bytesSel) bytesSel.value = savedBytes;
       cb.addEventListener('change', e => {
         if (opts) opts.style.display = e.target.checked ? '' : 'none';
-        if (e.target.checked) loadPathLinks(); else clearPathLinks();
+        if (e.target.checked) loadPathLinks(); else cancelPathLinks();
       });
       if (minSlider) minSlider.addEventListener('input', e => {
         if (minVal) minVal.textContent = e.target.value;
         localStorage.setItem('meshcore-path-links-min', e.target.value);
         if (cb.checked) {
           clearTimeout(pathLinksRenderTimer);
-          pathLinksRenderTimer = setTimeout(renderPathLinks, 80);
+          pathLinksRenderTimer = setTimeout(() => { if (pathLinksActive()) renderPathLinks(); }, 80);
         }
       });
       if (bytesSel) bytesSel.addEventListener('change', e => {
@@ -2417,11 +2417,15 @@
     wsHandler = null;
     clearTimeout(_zoomResizeTimer);
     clearTimeout(topRoutesRenderTimer);
+    pathLinksGen++;
+    clearTimeout(pathLinksRenderTimer);
+    pathLinksData = null;
     if (autoTiles) { autoTiles.destroy(); autoTiles = null; }
     if (map) {
       window.MC_safeRemoveMap(map);
       map = null;
     }
+    pathLinksLayer = null;
     retireClusterGroup(clusterGroup);
     markerLayer = null;
     estimatedLayer = null;
@@ -2713,21 +2717,46 @@
   }
 
   function clearPathLinks() {
-    if (pathLinksLayer) { map.removeLayer(pathLinksLayer); pathLinksLayer = null; }
+    if (pathLinksLayer) { if (map) map.removeLayer(pathLinksLayer); pathLinksLayer = null; }
   }
 
+  function pathLinksActive() {
+    return !!(map && document.getElementById('mcPathLinks')?.checked);
+  }
+
+  // cancelPathLinks: the overlay was switched off or the page torn down.
+  // Outstanding responses must not redraw the layer or show the hint (#2448).
+  function cancelPathLinks() {
+    pathLinksGen++;
+    clearTimeout(pathLinksRenderTimer);
+    pathLinksData = null;
+    clearPathLinks();
+    const hint = document.getElementById('mcPathLinksHint');
+    if (hint) hint.style.display = 'none';
+  }
+
+  // Only the latest request may update the layer or the hint: switching the
+  // hash size while an older request is in flight must not let the older
+  // response overwrite the newer one (#2448).
   async function loadPathLinks() {
+    const gen = ++pathLinksGen;
+    clearTimeout(pathLinksRenderTimer);
+    pathLinksData = null; // the slider must not redraw the previous hash size meanwhile
     const bytes = (document.getElementById('mcPathLinksBytes') || {}).value || '1';
+    let data;
     try {
-      pathLinksData = await api('/analytics/path-links?min_count=1&limit=5000&min_hash_bytes=' + encodeURIComponent(bytes), { ttl: CLIENT_TTL.analyticsRF });
-      renderPathLinks();
+      data = await api('/analytics/path-links?min_count=1&limit=5000&min_hash_bytes=' + encodeURIComponent(bytes), { ttl: CLIENT_TTL.analyticsRF });
     } catch (err) {
+      if (gen !== pathLinksGen || !pathLinksActive()) return;
       console.warn('[path-links] failed to load:', err);
-      pathLinksData = null;
       clearPathLinks();
       const hint = document.getElementById('mcPathLinksHint');
       if (hint) hint.style.display = '';
+      return;
     }
+    if (gen !== pathLinksGen || !pathLinksActive()) return;
+    pathLinksData = data;
+    renderPathLinks();
   }
 
   function pathLinksColor() {

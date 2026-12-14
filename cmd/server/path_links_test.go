@@ -17,6 +17,14 @@ var (
 	plFar          = [2]float64{51.9607, 7.6261} // Münster
 )
 
+// plTrust1 opts the 1-byte fixtures into 1-byte hops: since v3.21 (#2601)
+// the default trust needs 2 bytes.
+var plTrust1 = &packetpath.TrustConfig{MinHashBytesForMapping: 1}
+
+func plBuild(store *PacketStore) *NeighborGraph {
+	return BuildFromStoreWithOptions(store, BuildOptions{MaxEdgeKm: DefaultMaxEdgeKm, PathTrust: plTrust1})
+}
+
 func plNode(pk string, pos [2]float64) nodeInfo {
 	return nodeInfo{Role: "repeater", PublicKey: pk, Name: pk, Lat: pos[0], Lon: pos[1], HasGPS: true}
 }
@@ -46,7 +54,7 @@ func TestResolvePathHopsForLinks_UniquePrefixes(t *testing.T) {
 		plNode("cc33cc33", plMerzig),
 	}
 	pm := buildPrefixMap(nodes)
-	pks, viaGeo := resolvePathHopsForLinks([]string{"aa", "bb", "cc"}, "", "", pm, plGeo(nodes), nil)
+	pks, viaGeo := resolvePathHopsForLinks([]string{"aa", "bb", "cc"}, "", "", pm, plGeo(nodes), plTrust1)
 	want := []string{"aa11aa11", "bb22bb22", "cc33cc33"}
 	for i := range want {
 		if pks[i] != want[i] || viaGeo[i] {
@@ -66,7 +74,7 @@ func TestResolvePathHopsForLinks_GeoDisambiguation(t *testing.T) {
 		plNode("cc33cc33", plMerzig),
 	}
 	pm := buildPrefixMap(nodes)
-	pks, viaGeo := resolvePathHopsForLinks([]string{"aa", "bb", "cc"}, "", "", pm, plGeo(nodes), nil)
+	pks, viaGeo := resolvePathHopsForLinks([]string{"aa", "bb", "cc"}, "", "", pm, plGeo(nodes), plTrust1)
 	if pks[1] != "bb22bb22" || !viaGeo[1] {
 		t.Fatalf("hop 1: got %q geo=%v, want bb22bb22 via geo", pks[1], viaGeo[1])
 	}
@@ -81,7 +89,7 @@ func TestResolvePathHopsForLinks_GeoTwoFitsStaysUnresolved(t *testing.T) {
 		plNode("cc33cc33", plMerzig),
 	}
 	pm := buildPrefixMap(nodes)
-	pks, _ := resolvePathHopsForLinks([]string{"aa", "bb", "cc"}, "", "", pm, plGeo(nodes), nil)
+	pks, _ := resolvePathHopsForLinks([]string{"aa", "bb", "cc"}, "", "", pm, plGeo(nodes), plTrust1)
 	if pks[1] != "" {
 		t.Fatalf("hop 1: got %q, want unresolved (two candidates fit)", pks[1])
 	}
@@ -94,7 +102,7 @@ func TestResolvePathHopsForLinks_NoLocatedAnchorStaysUnresolved(t *testing.T) {
 		plNode("bbffbbff", plFar),
 	}
 	pm := buildPrefixMap(nodes)
-	pks, _ := resolvePathHopsForLinks([]string{"11", "bb", "22"}, "", "", pm, plGeo(nodes), nil)
+	pks, _ := resolvePathHopsForLinks([]string{"11", "bb", "22"}, "", "", pm, plGeo(nodes), plTrust1)
 	if pks[1] != "" {
 		t.Fatalf("hop 1: got %q, want unresolved", pks[1])
 	}
@@ -109,7 +117,7 @@ func TestResolvePathHopsForLinks_ObserverAnchorsLastHop(t *testing.T) {
 		plNode("0b5e0b5e", plSaarbruecken), // observer
 	}
 	pm := buildPrefixMap(nodes)
-	pks, viaGeo := resolvePathHopsForLinks([]string{"aa", "bb"}, "", "0b5e0b5e", pm, plGeo(nodes), nil)
+	pks, viaGeo := resolvePathHopsForLinks([]string{"aa", "bb"}, "", "0b5e0b5e", pm, plGeo(nodes), plTrust1)
 	if pks[1] != "bb22bb22" || !viaGeo[1] {
 		t.Fatalf("last hop: got %q geo=%v, want bb22bb22 via geo", pks[1], viaGeo[1])
 	}
@@ -123,7 +131,7 @@ func TestResolvePathHopsForLinks_RepeatedNodeDropped(t *testing.T) {
 		plNode("bb22bb22", plVoelklingen),
 	}
 	pm := buildPrefixMap(nodes)
-	pks, _ := resolvePathHopsForLinks([]string{"aa", "bb", "aa"}, "", "", pm, plGeo(nodes), nil)
+	pks, _ := resolvePathHopsForLinks([]string{"aa", "bb", "aa"}, "", "", pm, plGeo(nodes), plTrust1)
 	if pks[0] != "" || pks[2] != "" || pks[1] != "bb22bb22" {
 		t.Fatalf("got %v, want [\"\" bb22bb22 \"\"]", pks)
 	}
@@ -155,7 +163,7 @@ func TestBuildNeighborGraph_PathLinksMidPath(t *testing.T) {
 	tx := ngMakeTx(1, 4, ngFromNodeJSON("ffff0000"), []*StoreObs{
 		ngMakeObs("0b5e0b5e", `["a1","b2","c3"]`, nowStr, nil),
 	})
-	g := BuildFromStore(ngTestStore(nodes, []*StoreTx{tx}))
+	g := plBuild(ngTestStore(nodes, []*StoreTx{tx}))
 
 	if n := len(g.AllEdges()); n != 2 {
 		t.Fatalf("neighbor edges: got %d, want 2 (path links must not leak in)", n)
@@ -192,7 +200,7 @@ func TestBuildNeighborGraph_PathLinksCountOncePerTransmission(t *testing.T) {
 	tx2 := ngMakeTx(2, 2, ngFromNodeJSON("a1a1a1a1"), []*StoreObs{
 		ngMakeObs("0b5e0001", `["a1","b2"]`, nowStr, nil),
 	})
-	g := BuildFromStore(ngTestStore(nodes, []*StoreTx{tx, tx2}))
+	g := plBuild(ngTestStore(nodes, []*StoreTx{tx, tx2}))
 	l := plFind(g.PathLinks(), "a1a1a1a1", "b2b2b2b2")
 	if l == nil {
 		t.Fatal("missing a1↔b2")
@@ -211,7 +219,7 @@ func TestBuildNeighborGraph_PathLinksRejectFarHop(t *testing.T) {
 		plNode("b2b2b2b2", plFar),
 	}
 	tx := ngMakeTx(1, 2, "{}", []*StoreObs{ngMakeObs("0b5e0001", `["a1","b2"]`, nowStr, nil)})
-	g := BuildFromStore(ngTestStore(nodes, []*StoreTx{tx}))
+	g := plBuild(ngTestStore(nodes, []*StoreTx{tx}))
 	if n := len(g.PathLinks()); n != 0 {
 		t.Fatalf("got %d path links, want 0 (hop > %v km)", n, pathLinkMaxHopKm)
 	}
@@ -247,18 +255,20 @@ func TestComputePathLinks_Filters(t *testing.T) {
 	}))
 	srv := &Server{store: ngTestStore(nodes, txs)}
 
+	// Under the default trust (2 bytes since v3.21, #2601) the 1-byte
+	// b2↔c3 sighting is no evidence.
 	r := srv.computePathLinks(1, 1, 100)
-	if r.Total != 2 || r.Links[0].Count != 3 {
+	if r.Total != 1 || r.Links[0].Count != 3 || r.Links[0].Source != "a1a1a1a1" {
 		t.Fatalf("all: %+v", r)
 	}
-	if r := srv.computePathLinks(2, 1, 100); r.Total != 1 {
-		t.Errorf("min_count=2: got %d links, want 1", r.Total)
+	if r := srv.computePathLinks(4, 1, 100); r.Total != 0 {
+		t.Errorf("min_count=4: got %d links, want 0", r.Total)
 	}
-	r = srv.computePathLinks(1, 2, 100)
-	if r.Total != 1 || r.Links[0].Source != "a1a1a1a1" {
-		t.Errorf("min_hash_bytes=2: %+v", r)
+	r = srv.computePathLinks(1, 3, 100)
+	if r.Total != 0 {
+		t.Errorf("min_hash_bytes=3: %+v", r)
 	}
-	if r := srv.computePathLinks(1, 1, 1); len(r.Links) != 1 || r.Total != 2 {
+	if r := srv.computePathLinks(1, 1, 1); len(r.Links) != 1 || r.Total != 1 {
 		t.Errorf("limit=1: got %d links, total %d", len(r.Links), r.Total)
 	}
 }
@@ -276,6 +286,6 @@ func BenchmarkResolvePathHopsForLinks(b *testing.B) {
 	path := []string{"01", "17", "2a", "33", "4c", "51", "6e", "70"}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		resolvePathHopsForLinks(path, "", "00000000", pm, geo, nil)
+		resolvePathHopsForLinks(path, "", "00000000", pm, geo, plTrust1)
 	}
 }
